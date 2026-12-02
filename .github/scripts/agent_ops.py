@@ -106,6 +106,36 @@ def issue_from_branch(branch: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+OVERRIDE_LABELS = frozenset({guard.LABEL_SUPPRESSION, guard.LABEL_TEST_REMOVAL})
+
+
+def override_review_pr(event: dict, owner: str, repository: str) -> int | None:
+    """PR number to review again after the maintainer set an override label, else None.
+
+    Args:
+        event: Payload of a `pull_request` event.
+        owner: Login of the maintainer; nobody else (and no bot) may trigger a review.
+        repository: `owner/name` of this repository; PRs from forks are ignored.
+
+    Returns:
+        The PR number if a `labeled` event set `allow-suppression` or `allow-test-removal`
+        on an `agent/issue-<n>` PR of this repository, `None` otherwise.
+    """
+    sender = event.get("sender") or {}
+    pull = event.get("pull_request") or {}
+    head = pull.get("head") or {}
+    number = pull.get("number")
+    allowed = (
+        event.get("action") == "labeled"
+        and (event.get("label") or {}).get("name") in OVERRIDE_LABELS
+        and sender.get("type") == "User"
+        and same_login(sender.get("login"), owner)
+        and issue_from_branch(head.get("ref") or "") is not None
+        and (head.get("repo") or {}).get("full_name") == repository
+    )
+    return number if allowed and isinstance(number, int) else None
+
+
 def write(path: str, text: str) -> None:
     """Write a UTF-8 file, creating parent directories."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -1398,6 +1428,15 @@ def cmd_restart_target(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_override_review(args: argparse.Namespace) -> int:
+    """Output pr=<number>|<empty>: the PR whose review an override label restarts."""
+    del args
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    number = override_review_pr(event, maintainer(), repo())
+    set_output("pr", "" if number is None else str(number))
+    return 0
+
+
 def cmd_post_review(args: argparse.Namespace) -> int:
     """Post the reviewer's structured result as a PR review; output verdict."""
     review = json.loads(Path(args.result).read_text(encoding="utf-8"))
@@ -1651,6 +1690,9 @@ def add_restart_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
     p.add_argument("issue", type=int)
     p.add_argument("comment", type=int, help="id of the triggering issue comment")
     p.set_defaults(func=cmd_restart_target)
+
+    p = sub.add_parser("override-review")
+    p.set_defaults(func=cmd_override_review)
 
 
 def main() -> int:
