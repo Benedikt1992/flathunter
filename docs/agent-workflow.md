@@ -40,7 +40,7 @@ Issue ──(maintainer: agent:plan)──► Planner ──► plan comment ─
 | Get local changes | **Request changes** with inline comments. The fixer implements each point, replies per thread (doesn't resolve them), then CI + reviewer run again and you are requested again |
 | Merge a PR that changes workflows | The PR contains `.github/workflows.patch` (see below). On the PR branch run `python .github/scripts/workflow_patch.py apply`, commit and push, then merge |
 | Stop an agent PR | Close it. Re-add `agent:ready` on the issue (after deleting the branch) to start over |
-| Allow a gate exception | Add `allow-suppression` (also for a grown baseline) or `allow-test-removal` to the PR (only counts when you add it). Changed protected files need no label: the reviewer checks them, you decide with the merge |
+| Allow a gate exception | Add `allow-suppression` (also for a grown baseline) or `allow-test-removal` to the PR (only counts when you add it). The router `agent-override.yml` (no model) then starts the agent review for that PR again; it does not count as a fix round. Changed protected files need no label: the reviewer checks them, you decide with the merge |
 
 ### What kind of feedback goes where
 

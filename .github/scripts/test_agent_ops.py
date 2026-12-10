@@ -2,6 +2,7 @@
 
 import json
 from argparse import Namespace
+from pathlib import Path
 
 import agent_ops as ops
 import pytest
@@ -1380,3 +1381,108 @@ def test_open_question_count_counts_each_open_question():
 def test_restart_without_labels_key_is_none():
     comments = _with_ids([_question_comment("Q1"), _comment("owner", "Q1: yes")])
     assert ops.restart_target({}, comments, comments[1]["id"], "owner", AGENTS) is None
+
+
+def _override_event(**changes):
+    event = {
+        "action": "labeled",
+        "label": {"name": "allow-suppression"},
+        "sender": {"login": "owner", "type": "User"},
+        "pull_request": {
+            "number": 7,
+            "head": {"ref": "agent/issue-45", "repo": {"full_name": "owner/repo"}},
+        },
+    }
+    event.update(changes)
+    return event
+
+
+def _override_pr(event, owner="owner"):
+    return ops.override_review_pr(event, owner, "owner/repo")
+
+
+@pytest.mark.parametrize("label", ["allow-suppression", "allow-test-removal"])
+def test_override_review_for_override_label_by_maintainer(label):
+    assert _override_pr(_override_event(label={"name": label})) == 7
+
+
+def test_override_review_login_case_insensitive():
+    event = _override_event(sender={"login": "Owner", "type": "User"})
+    assert _override_pr(event) == 7
+
+
+@pytest.mark.parametrize("label", ["agent:ready", "needs-human", "allow-suppression2", ""])
+def test_override_review_ignores_other_label(label):
+    assert _override_pr(_override_event(label={"name": label})) is None
+
+
+def test_override_review_ignores_other_user():
+    assert _override_pr(_override_event(sender={"login": "mallory", "type": "User"})) is None
+
+
+@pytest.mark.parametrize("login", ["owner", "github-actions[bot]"])
+def test_override_review_ignores_bot_sender(login):
+    assert _override_pr(_override_event(sender={"login": login, "type": "Bot"}), login) is None
+
+
+@pytest.mark.parametrize("ref", ["feature/x", "agent/issue-abc", "agent/issue-4/x"])
+def test_override_review_ignores_non_agent_branch(ref):
+    event = _override_event()
+    event["pull_request"]["head"]["ref"] = ref
+    assert _override_pr(event) is None
+
+
+def test_override_review_ignores_fork_head():
+    event = _override_event()
+    event["pull_request"]["head"]["repo"] = {"full_name": "fork/repo"}
+    assert _override_pr(event) is None
+
+
+def test_override_review_ignores_deleted_head_repo():
+    event = _override_event()
+    event["pull_request"]["head"]["repo"] = None
+    assert _override_pr(event) is None
+
+
+def test_override_review_ignores_unlabeled_action():
+    assert _override_pr(_override_event(action="unlabeled")) is None
+
+
+@pytest.mark.parametrize("missing", ["action", "label", "sender", "pull_request"])
+def test_override_review_ignores_missing_fields(missing):
+    event = _override_event()
+    del event[missing]
+    assert _override_pr(event) is None
+    assert _override_pr({}) is None
+
+
+def test_override_review_ignores_missing_pr_number():
+    event = _override_event()
+    del event["pull_request"]["number"]
+    assert _override_pr(event) is None
+
+
+@given(st.text().filter(lambda name: name not in ops.OVERRIDE_LABELS))
+def test_override_review_other_labels_never_start(label):
+    assert _override_pr(_override_event(label={"name": label})) is None
+
+
+def test_override_labels_are_the_guard_labels():
+    assert {"allow-suppression", "allow-test-removal"} == ops.OVERRIDE_LABELS
+
+
+def test_override_router_dispatches_only_review():
+    github = Path(__file__).resolve().parent.parent
+    workflow = github / "workflows/agent-override.yml"
+    # Until the maintainer applies workflows.patch, the router only exists inside the patch.
+    source = workflow if workflow.exists() else github / "workflows.patch"
+    text = source.read_text(encoding="utf-8")
+    assert "gh workflow run agent-review.yml" in text
+    assert '-f pr="$PR"' in text
+    assert "agent-fix.yml" not in text
+    assert "pull_request_target" not in text
+
+
+def test_count_fix_rounds_ignores_review_comments():
+    comments = [{"body": "<!-- agent-review -->\nlooks good"}, {"body": "approved by label"}]
+    assert ops.count_fix_rounds(comments) == 0
